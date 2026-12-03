@@ -53,6 +53,17 @@ std::atomic<int> g_next{1};
 thread_local std::string g_out;
 thread_local std::string g_err;
 
+// 结果文件路径：给“字符串返回不生效”的环境用的备用通道
+std::string g_result_path = "nx_result.json";
+
+int write_result(const std::string& js) {
+    FILE* f = fopen(g_result_path.c_str(), "wb");
+    if (!f) return 0;
+    size_t n = fwrite(js.data(), 1, js.size(), f);
+    fclose(f);
+    return (n == js.size()) ? 1 : 0;
+}
+
 // ---------------------------------------------------------------- 工具
 void set_err(const char* msg) { g_err = msg ? msg : ""; }
 
@@ -559,6 +570,41 @@ const char* nx_classify(int handle, const char* png_path, int topk) {
     g_out = js;
     g_err.clear();
     return g_out.c_str();
+}
+
+// ============================================================================
+// 备用通道：结果写文件
+// 某些引擎版本的 dynlib 对 "string" 返回值处理异常（返回空/nil），
+// 这组函数把结果写到 nx_set_result_path 指定的文件里，只返回成功与否。
+// ============================================================================
+void nx_set_result_path(const char* path) {
+    if (path && path[0]) g_result_path = path;
+}
+
+int nx_info_f(int handle) {
+    const char* js = nx_info(handle);
+    write_result(js ? js : "{}");
+    return 1;
+}
+
+int nx_detect_f(int handle, const char* png_path, float conf_thresh, float nms_thresh) {
+    const char* js = nx_detect(handle, png_path, conf_thresh, nms_thresh);
+    write_result(js ? js : "[]");
+    return 1;
+}
+
+int nx_classify_f(int handle, const char* png_path, int topk) {
+    const char* js = nx_classify(handle, png_path, topk);
+    write_result(js ? js : "[]");
+    return 1;
+}
+
+int nx_last_error_f(void) {
+    std::string js = "{\"err\":";
+    json_escape(js, g_err);
+    js += "}";
+    write_result(js);
+    return g_err.empty() ? 0 : 1;
 }
 
 void nx_release(int handle) {
