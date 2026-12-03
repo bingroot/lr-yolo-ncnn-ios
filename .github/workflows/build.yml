@@ -13,12 +13,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache ncnn build
+      - name: Cache ncnn source and build
         id: cache-ncnn
         uses: actions/cache@v4
         with:
-          path: ncnn-build
-          key: ncnn-ios-${{ runner.os }}-${{ hashFiles('.github/ncnn-version.txt') }}
+          path: |
+            ncnn
+            ncnn-build
+          key: ncnn-ios-v2-${{ runner.os }}-${{ hashFiles('.github/ncnn-version.txt') }}
 
       - name: Toolchain info
         run: |
