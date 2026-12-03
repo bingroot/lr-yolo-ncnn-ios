@@ -20,31 +20,51 @@ jobs:
           path: ncnn-build
           key: ncnn-ios-${{ runner.os }}-${{ hashFiles('.github/ncnn-version.txt') }}
 
+      - name: Toolchain info
+        run: |
+          set -x
+          cmake --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          sw_vers
+
       - name: Clone and build ncnn (iPhoneOS arm64)
         if: steps.cache-ncnn.outputs.cache-hit != 'true'
         run: |
-          set -e
+          set -euxo pipefail
           git clone --depth 1 https://github.com/Tencent/ncnn.git
-          chmod +x ncnn/toolchains/ios.toolchain.cmake
-          mkdir -p ncnn-build
-          cd ncnn-build
-          cmake ../ncnn \
-            -DCMAKE_TOOLCHAIN_FILE=../ncnn/toolchains/ios.toolchain.cmake \
-            -DIOS_PLATFORM=OS64 \
-            -DIOS_DEPLOYMENT_TARGET=13.0 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DNCNN_VULKAN=OFF \
-            -DNCNN_OPENMP=OFF \
-            -DNCNN_BUILD_TOOLS=OFF \
-            -DNCNN_BUILD_EXAMPLES=OFF \
-            -DNCNN_BUILD_BENCHMARK=OFF \
-            -DNCNN_BUILD_TESTS=OFF \
-            -DNCNN_BUILD_C_API=OFF
-          cmake --build . --target ncnn -- -j"$(sysctl -n hw.ncpu)"
+
+          COMMON_ARGS="-DCMAKE_BUILD_TYPE=Release \
+            -DNCNN_VULKAN=OFF -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF \
+            -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF \
+            -DNCNN_BUILD_TESTS=OFF -DNCNN_BUILD_C_API=OFF"
+
+          # 方案 1：CMake 原生 iOS 交叉编译（不依赖 ncnn 的 toolchain）
+          set +e
+          cmake -S ncnn -B ncnn-build \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            $COMMON_ARGS
+          PLAIN_OK=$?
+          set -e
+
+          if [ "$PLAIN_OK" != "0" ]; then
+            echo ">>> 原生 iOS 配置失败，改用 ncnn toolchain + PLATFORM=OS64 重试"
+            rm -rf ncnn-build
+            cmake -S ncnn -B ncnn-build \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/ncnn/toolchains/ios.toolchain.cmake" \
+              -DPLATFORM=OS64 \
+              -DDEPLOYMENT_TARGET=13.0 \
+              $COMMON_ARGS
+          fi
+
+          cmake --build ncnn-build --target ncnn -- -j"$(sysctl -n hw.ncpu)"
 
       - name: Build YoloNcnn.dylib
         run: |
-          set -e
+          set -euxo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "SDK = $SDK"
           ls -l ncnn-build/src/libncnn.a
@@ -59,6 +79,7 @@ jobs:
 
       - name: Sign dylib (ldid / ad-hoc codesign)
         run: |
+          set -euxo pipefail
           brew install ldid || true
           if command -v ldid >/dev/null 2>&1; then
             ldid -S YoloNcnn.dylib && echo "signed with ldid"
