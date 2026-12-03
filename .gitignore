@@ -1,0 +1,8 @@
+# 构建产物
+*.dylib
+*.o
+*.a
+build/
+ncnn/
+ncnn-build/
+.DS_Store

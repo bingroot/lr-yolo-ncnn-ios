@@ -1,0 +1,80 @@
+name: Build iOS dylib
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache ncnn build
+        id: cache-ncnn
+        uses: actions/cache@v4
+        with:
+          path: ncnn-build
+          key: ncnn-ios-${{ runner.os }}-${{ hashFiles('.github/ncnn-version.txt') }}
+
+      - name: Clone and build ncnn (iPhoneOS arm64)
+        if: steps.cache-ncnn.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/Tencent/ncnn.git
+          chmod +x ncnn/toolchains/ios.toolchain.cmake
+          mkdir -p ncnn-build
+          cd ncnn-build
+          cmake ../ncnn \
+            -DCMAKE_TOOLCHAIN_FILE=../ncnn/toolchains/ios.toolchain.cmake \
+            -DIOS_PLATFORM=OS64 \
+            -DIOS_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNCNN_VULKAN=OFF \
+            -DNCNN_OPENMP=OFF \
+            -DNCNN_BUILD_TOOLS=OFF \
+            -DNCNN_BUILD_EXAMPLES=OFF \
+            -DNCNN_BUILD_BENCHMARK=OFF \
+            -DNCNN_BUILD_TESTS=OFF \
+            -DNCNN_BUILD_C_API=OFF
+          cmake --build . --target ncnn -- -j"$(sysctl -n hw.ncpu)"
+
+      - name: Build YoloNcnn.dylib
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK = $SDK"
+          ls -l ncnn-build/src/libncnn.a
+          xcrun --sdk iphoneos clang++ -std=c++14 -O2 -arch arm64 \
+            -miphoneos-version-min=13.0 -isysroot "$SDK" -fobjc-arc \
+            -I ncnn/src -I ncnn-build/src \
+            src/plugin.mm -dynamiclib -o YoloNcnn.dylib \
+            ncnn-build/src/libncnn.a \
+            -framework Foundation -framework UIKit -framework CoreGraphics
+          ls -l YoloNcnn.dylib
+          file YoloNcnn.dylib
+
+      - name: Sign dylib (ldid / ad-hoc codesign)
+        run: |
+          brew install ldid || true
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S YoloNcnn.dylib && echo "signed with ldid"
+          else
+            codesign --force --sign - --timestamp=none YoloNcnn.dylib && echo "signed with codesign"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoloNcnn-dylib
+          path: YoloNcnn.dylib
+          if-no-files-found: error
+
+      - name: Attach to Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: YoloNcnn.dylib
