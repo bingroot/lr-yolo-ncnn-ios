@@ -278,10 +278,10 @@ int nx_init_ex(const char* param, const char* bin, const char* labels, int input
         return 0;
     }
     {
-        std::vector<std::string> in_names = m->net.input_names();
-        if (!in_names.empty()) m->input_name = in_names[0];
-        std::vector<std::string> out_names = m->net.output_names();
-        if (!out_names.empty()) m->output_name = out_names[0];
+        const std::vector<const char*>& in_names = m->net.input_names();
+        if (!in_names.empty() && in_names[0]) m->input_name = in_names[0];
+        const std::vector<const char*>& out_names = m->net.output_names();
+        if (!out_names.empty() && out_names[0]) m->output_name = out_names[0];
     }
 
     // 分类模型默认归一化到 [-1,1]；检测模型 0~1
