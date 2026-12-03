@@ -261,7 +261,9 @@ int nx_init_ex(const char* param, const char* bin, const char* labels, int input
     m->input_size = (input_size > 0) ? input_size : 640;
     m->threads = (threads > 0) ? threads : 2;
     m->net.opt.num_threads = m->threads;
+#if NCNN_VULKAN
     m->net.opt.use_vulkan_compute = false;
+#endif
 
     if (labels && labels[0]) m->labels = load_labels(labels);
 
@@ -275,8 +277,12 @@ int nx_init_ex(const char* param, const char* bin, const char* labels, int input
         set_err("load_model failed");
         return 0;
     }
-    if (!m->net.input_names.empty()) m->input_name = m->net.input_names[0];
-    if (!m->net.output_names.empty()) m->output_name = m->net.output_names[0];
+    {
+        std::vector<std::string> in_names = m->net.input_names();
+        if (!in_names.empty()) m->input_name = in_names[0];
+        std::vector<std::string> out_names = m->net.output_names();
+        if (!out_names.empty()) m->output_name = out_names[0];
+    }
 
     // 分类模型默认归一化到 [-1,1]；检测模型 0~1
     if (m->is_cls) {
@@ -379,7 +385,6 @@ const char* nx_detect(int handle, const char* png_path, float conf_thresh, float
     in.substract_mean_normalize(m->mean_vals, m->norm_vals);
 
     ncnn::Extractor ex = m->net.create_extractor();
-    ex.set_num_threads(m->threads);
     ex.input(m->input_name.c_str(), in);
 
     ncnn::Mat out;
@@ -505,7 +510,6 @@ const char* nx_classify(int handle, const char* png_path, int topk) {
     in.substract_mean_normalize(m->mean_vals, m->norm_vals);
 
     ncnn::Extractor ex = m->net.create_extractor();
-    ex.set_num_threads(m->threads);
     ex.input(m->input_name.c_str(), in);
 
     ncnn::Mat out;
