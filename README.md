@@ -18,6 +18,8 @@ lua/测试.lua               示例调用
 
 ## 构建
 
+> 首次构建需要从源码编译 ncnn（约 15–25 分钟），之后命中缓存只需 1–2 分钟。
+
 push 到 `main` 后，Actions 会自动：
 
 1. 在 `macos-14` runner 上编译 ncnn（iPhoneOS arm64，静态库，缓存复用）
