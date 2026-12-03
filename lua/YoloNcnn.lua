@@ -14,7 +14,8 @@ YoloNcnn = {
 	结果文件 = nil,
 	截图文件 = "yolo_ncnn_shot.png",
 	最后区域 = nil,
-	可用 = {},        -- 记录哪些符号声明成功
+	可用 = {},
+	缩放 = 1,         -- 屏幕 scale（截图是像素坐标，tap 是逻辑坐标）
 }
 
 local function _lib()
@@ -81,6 +82,12 @@ function YoloNcnn.加载(路径)
 	YoloNcnn.库路径 = 路径
 	YoloNcnn.工作目录 = YoloNcnn.工作目录 or getWorkPath()
 	YoloNcnn.结果文件 = YoloNcnn.工作目录 .. "/nx_result.json"
+	pcall(function()
+		local si = getScreenInfo()
+		if si ~= nil and si.scale ~= nil and tonumber(si.scale) ~= nil then
+			YoloNcnn.缩放 = tonumber(si.scale)
+		end
+	end)
 	if YoloNcnn.可用["nx_set_result_path"] then
 		pcall(function() lib:call("nx_set_result_path", YoloNcnn.结果文件) end)
 	end
@@ -282,8 +289,24 @@ function YoloNcnn.点(box, 偏移x, 偏移y)
 	if YoloNcnn.最后区域 then
 		ox, oy = YoloNcnn.最后区域[1], YoloNcnn.最后区域[2]
 	end
-	tap(math.ceil(box.x + box.w / 2 + ox + (偏移x or 0)),
-		math.ceil(box.y + box.h / 2 + oy + (偏移y or 0)))
+	local s = YoloNcnn.缩放 or 1
+	tap(math.ceil((box.x + box.w / 2 + ox + (偏移x or 0)) / s),
+		math.ceil((box.y + box.h / 2 + oy + (偏移y or 0)) / s))
+end
+
+-- 像素坐标直接点击（换算成逻辑坐标）
+function YoloNcnn.点像素(px, py)
+	local s = YoloNcnn.缩放 or 1
+	tap(math.ceil(px / s), math.ceil(py / s))
+end
+
+-- 框中心（像素坐标）
+function YoloNcnn.中心(box)
+	local ox, oy = 0, 0
+	if YoloNcnn.最后区域 then
+		ox, oy = YoloNcnn.最后区域[1], YoloNcnn.最后区域[2]
+	end
+	return math.floor(box.x + box.w / 2 + ox), math.floor(box.y + box.h / 2 + oy)
 end
 
 function YoloNcnn.找(boxes, label)
