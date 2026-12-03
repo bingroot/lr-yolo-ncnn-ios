@@ -19,6 +19,9 @@ lua/测试.lua               示例调用
 ## 构建
 
 > 首次构建需要从源码编译 ncnn（约 15–25 分钟），之后命中缓存只需 1–2 分钟。
+>
+> 如果 Actions 里的 job 显示 “cancelled” 且 1 秒就结束、没有任何 step，说明 runner 没分配上，
+> 跑一次 `probe-runners` 工作流即可判断是账号/runner 问题还是构建问题。
 
 push 到 `main` 后，Actions 会自动：
 
