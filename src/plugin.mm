@@ -775,7 +775,7 @@ int nx_clip_image_f(int handle, const char* png_path) {
     if (ex3.extract("out0", out) != 0 || out.empty()) { set_err("clip proj extract failed"); return 0; }
 
     std::vector<float> res(1024);
-    for (int i = 0; i < 1024; ++i) res[i] = out.data[i];
+    for (int i = 0; i < 1024; ++i) res[i] = ((const float*)out.data)[i];
     g_err.clear();
     return write_floats_json(res);
 }
@@ -811,7 +811,7 @@ int nx_clip_text_f(int handle, const char* ids_path) {
     if (ex.extract("out0", out) != 0 || out.empty()) { set_err("clip text extract failed"); return 0; }
 
     std::vector<float> res(1024);
-    for (int i = 0; i < 1024; ++i) res[i] = out.data[i];
+    for (int i = 0; i < 1024; ++i) res[i] = ((const float*)out.data)[i];
     g_err.clear();
     return write_floats_json(res);
 }
