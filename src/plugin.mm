@@ -607,6 +607,221 @@ int nx_last_error_f(void) {
     return g_err.empty() ? 0 : 1;
 }
 
+// ============================================================================
+// Chinese-CLIP：图像 / 文本 embedding
+//   图像：backbone(ncnn) -> 拼 token -> 加位置编码 -> qkv(ncnn)
+//         -> 注意力(32 head, 64 dim, C++) -> c_proj(ncnn) -> 1024 维
+//   文本：ids + mask -> text 编码器(ncnn) -> 1024 维
+// ============================================================================
+struct ClipCtx {
+    ncnn::Net back;
+    ncnn::Net qkv;
+    ncnn::Net proj;
+    ncnn::Net text;
+    std::vector<float> pos;   // 50 * 2048
+};
+
+std::mutex g_clip_mtx;
+std::map<int, ClipCtx*> g_clips;
+std::atomic<int> g_clip_next{1001};
+
+static ClipCtx* get_clip(int handle) {
+    std::lock_guard<std::mutex> lk(g_clip_mtx);
+    auto it = g_clips.find(handle);
+    if (it == g_clips.end()) return nullptr;
+    return it->second;
+}
+
+static int write_floats_json(const std::vector<float>& v) {
+    std::string js = "[";
+    char buf[32];
+    for (size_t i = 0; i < v.size(); ++i) {
+        snprintf(buf, sizeof(buf), (i ? ",%.6f" : "%.6f"), v[i]);
+        js += buf;
+    }
+    js += "]";
+    return write_result(js);
+}
+
+static bool read_pos_file(const char* path, std::vector<float>& out, size_t count) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    out.resize(count);
+    size_t n = fread(out.data(), sizeof(float), count, f);
+    fclose(f);
+    return n == count;
+}
+
+int nx_clip_image_init(const char* bp, const char* bb,
+                       const char* qp, const char* qb,
+                       const char* pp, const char* pb,
+                       const char* pos_path) {
+    ClipCtx* c = new ClipCtx();
+    c->back.opt.num_threads = 2;
+    c->qkv.opt.num_threads = 2;
+    c->proj.opt.num_threads = 2;
+    c->text.opt.num_threads = 2;
+    int rc = 0;
+    rc |= c->back.load_param(bp);
+    rc |= c->back.load_model(bb);
+    rc |= c->qkv.load_param(qp);
+    rc |= c->qkv.load_model(qb);
+    rc |= c->proj.load_param(pp);
+    rc |= c->proj.load_model(pb);
+    if (rc) {
+        delete c;
+        set_err("clip image models load failed");
+        return 0;
+    }
+    if (!read_pos_file(pos_path, c->pos, 50 * 2048)) {
+        delete c;
+        set_err("clip pos file invalid");
+        return 0;
+    }
+    std::lock_guard<std::mutex> lk(g_clip_mtx);
+    int h = g_clip_next.fetch_add(1);
+    g_clips[h] = c;
+    g_err.clear();
+    return h;
+}
+
+int nx_clip_text_init(const char* p, const char* b) {
+    ClipCtx* c = new ClipCtx();
+    c->text.opt.num_threads = 2;
+    if (c->text.load_param(p) || c->text.load_model(b)) {
+        delete c;
+        set_err("clip text model load failed");
+        return 0;
+    }
+    std::lock_guard<std::mutex> lk(g_clip_mtx);
+    int h = g_clip_next.fetch_add(1);
+    g_clips[h] = c;
+    g_err.clear();
+    return h;
+}
+
+int nx_clip_image_f(int handle, const char* png_path) {
+    ClipCtx* c = get_clip(handle);
+    if (!c) { set_err("bad clip handle"); return 0; }
+
+    std::vector<unsigned char> rgb;
+    if (!make_input(png_path, 224, 224, false, 0, rgb, nullptr, nullptr, nullptr, nullptr, nullptr)) return 0;
+
+    ncnn::Mat in = ncnn::Mat::from_pixels(rgb.data(), ncnn::Mat::PIXEL_RGB, 224, 224);
+    const float mean_vals[3] = {122.771f, 116.746f, 104.094f};
+    const float norm_vals[3] = {68.501f, 66.632f, 70.323f};
+    in.substract_mean_normalize(mean_vals, norm_vals);
+
+    ncnn::Extractor ex = c->back.create_extractor();
+    ex.input("in0", in);
+    ncnn::Mat feat;
+    if (ex.extract("out0", feat) != 0 || feat.empty()) { set_err("clip backbone extract failed"); return 0; }
+    if (feat.c != 2048 || feat.w * feat.h != 49) { set_err("clip backbone shape unexpected"); return 0; }
+
+    std::vector<float> seq((size_t)50 * 2048, 0.f);
+    for (int ch = 0; ch < 2048; ++ch) {
+        const float* p = feat.channel(ch);
+        float sum = 0.f;
+        for (int t = 0; t < 49; ++t) {
+            sum += p[t];
+            seq[(size_t)(t + 1) * 2048 + ch] = p[t];
+        }
+        seq[ch] = sum / 49.f;
+    }
+    for (size_t i = 0; i < seq.size(); ++i) seq[i] += c->pos[i];
+
+    ncnn::Mat seqmat(2048, 50);
+    memcpy(seqmat.data, seq.data(), seq.size() * sizeof(float));
+
+    ncnn::Extractor ex2 = c->qkv.create_extractor();
+    ex2.input("in0", seqmat);
+    ncnn::Mat qkv;
+    if (ex2.extract("out0", qkv) != 0 || qkv.empty()) { set_err("clip qkv extract failed"); return 0; }
+    if (qkv.w != 2048 || qkv.h < 150) { set_err("clip qkv shape unexpected"); return 0; }
+
+    const float* qd = (const float*)qkv.data;
+    const float* kd = qd + (size_t)50 * 2048;
+    const float* vd = qd + (size_t)100 * 2048;
+    const float sigma = 0.35355339059327373f;   // 64^-0.25
+    const int H = 32, D = 64, T = 50;
+
+    std::vector<float> att((size_t)H * D, 0.f);
+    std::vector<float> sc(T);
+    for (int h = 0; h < H; ++h) {
+        float best = -1e30f;
+        for (int t = 0; t < T; ++t) {
+            float s = 0.f;
+            const float* kr = kd + (size_t)t * 2048 + h * D;
+            for (int d = 0; d < D; ++d) s += (qd[h * D + d] * sigma) * (kr[d] * sigma);
+            sc[t] = s;
+            if (s > best) best = s;
+        }
+        float sum = 0.f;
+        for (int t = 0; t < T; ++t) { sc[t] = std::exp(sc[t] - best); sum += sc[t]; }
+        if (sum <= 0.f) sum = 1.f;
+        for (int t = 0; t < T; ++t) sc[t] /= sum;
+        for (int d = 0; d < D; ++d) {
+            float acc = 0.f;
+            for (int t = 0; t < T; ++t) acc += sc[t] * vd[(size_t)t * 2048 + h * D + d];
+            att[h * D + d] = acc;
+        }
+    }
+
+    ncnn::Mat fin(2048);
+    memcpy(fin.data, att.data(), 2048 * sizeof(float));
+    ncnn::Extractor ex3 = c->proj.create_extractor();
+    ex3.input("in0", fin);
+    ncnn::Mat out;
+    if (ex3.extract("out0", out) != 0 || out.empty()) { set_err("clip proj extract failed"); return 0; }
+
+    std::vector<float> res(1024);
+    for (int i = 0; i < 1024; ++i) res[i] = out.data[i];
+    g_err.clear();
+    return write_floats_json(res);
+}
+
+int nx_clip_text_f(int handle, const char* ids_path) {
+    ClipCtx* c = get_clip(handle);
+    if (!c) { set_err("bad clip handle"); return 0; }
+
+    FILE* f = fopen(ids_path, "rb");
+    if (!f) { set_err("clip ids file open failed"); return 0; }
+    int ids[52];
+    for (int i = 0; i < 52; ++i) ids[i] = 0;
+    for (int i = 0; i < 52; ++i) {
+        int v = 0;
+        if (fscanf(f, "%d", &v) != 1) break;
+        ids[i] = v;
+    }
+    fclose(f);
+
+    ncnn::Mat in0(52);
+    ncnn::Mat in1(52);
+    int* ip = (int*)in0.data;
+    float* fp = (float*)in1.data;
+    for (int i = 0; i < 52; ++i) {
+        ip[i] = ids[i];
+        fp[i] = (ids[i] != 0) ? 1.f : 0.f;
+    }
+
+    ncnn::Extractor ex = c->text.create_extractor();
+    ex.input("in0", in0);
+    ex.input("in1", in1);
+    ncnn::Mat out;
+    if (ex.extract("out0", out) != 0 || out.empty()) { set_err("clip text extract failed"); return 0; }
+
+    std::vector<float> res(1024);
+    for (int i = 0; i < 1024; ++i) res[i] = out.data[i];
+    g_err.clear();
+    return write_floats_json(res);
+}
+
+void nx_clip_release_all(void) {
+    std::lock_guard<std::mutex> lk(g_clip_mtx);
+    for (auto& kv : g_clips) delete kv.second;
+    g_clips.clear();
+}
+
 void nx_release(int handle) {
     Model* m = nullptr;
     {
