@@ -241,7 +241,13 @@ function Clip.图片特征(路径)
 	end
 	local feat = _读结果()
 	if feat == nil then return nil end
-	if _范数(feat) <= 0 then
+	local n = _范数(feat)
+	if n ~= n then
+		print(string.format("[Clip] 图像特征出现 NaN，前3值=[%s %s %s]",
+			tostring(feat[1]), tostring(feat[2]), tostring(feat[3]))
+	)
+	end
+	if n ~= n or n <= 0 then
 		local okd, dbg = pcall(readFile, Clip.结果文件 .. ".debug")
 		if okd and type(dbg) == "string" then
 			print("[Clip] 图像各阶段 norm: " .. dbg)

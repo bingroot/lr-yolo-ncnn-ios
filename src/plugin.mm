@@ -730,8 +730,9 @@ int nx_clip_image_f(int handle, const char* png_path) {
     if (!make_input(png_path, 224, 224, false, 0, rgb, nullptr, nullptr, nullptr, nullptr, nullptr)) return 0;
 
     ncnn::Mat in = ncnn::Mat::from_pixels(rgb.data(), ncnn::Mat::PIXEL_RGB, 224, 224);
+    // CLIP 预处理：y = (x - mean*255) * (1/(255*std))，ncnn 的 norm 是“乘”不是“除”
     const float mean_vals[3] = {122.771f, 116.746f, 104.094f};
-    const float norm_vals[3] = {68.501f, 66.632f, 70.323f};
+    const float norm_vals[3] = {0.0145984f, 0.0150072f, 0.0142200f};
     in.substract_mean_normalize(mean_vals, norm_vals);
 
     ncnn::Extractor ex = c->back.create_extractor();
