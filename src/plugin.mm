@@ -856,6 +856,12 @@ int nx_clip_text_f(int handle, const char* ids_path) {
     return write_floats_json(res);
 }
 
+int nx_version_f(void) {
+    std::string js = "{\"ver\":\"clip-debug-2026-12-07\",\"clip\":1,\"diag\":1}";
+    write_result(js);
+    return 1;
+}
+
 void nx_clip_release_all(void) {
     std::lock_guard<std::mutex> lk(g_clip_mtx);
     for (auto& kv : g_clips) delete kv.second;
