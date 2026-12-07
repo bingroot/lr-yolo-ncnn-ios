@@ -69,6 +69,31 @@ function Clip.加载(目录)
 	local dir = 目录 or (getWorkPath() .. "/chajian/yolo/clip")
 	local lib = _lib()
 	if lib == nil then return false end
+	print("[Clip] 模型目录 = " .. dir)
+
+	-- 先检查文件，缺什么直接说清楚
+	local 需要 = {
+		"back.ncnn.param", "back.ncnn.bin",
+		"qkv.ncnn.param", "qkv.ncnn.bin",
+		"proj.ncnn.param", "proj.ncnn.bin",
+		"pos.bin",
+		"text.ncnn.param", "text.ncnn.bin",
+		"vocab.txt",
+	}
+	local 缺 = 0
+	for _, n in ipairs(需要) do
+		local p = dir .. "/" .. n
+		local sz = 0
+		pcall(function() sz = fileSize(p) or 0 end)
+		if sz <= 0 then
+			缺 = 缺 + 1
+			print("[Clip] 缺文件: " .. p)
+		end
+	end
+	if 缺 > 0 then
+		print("[Clip] 有 " .. 缺 .. " 个文件缺失/为空，先把模型拷到上面这个目录")
+		return false
+	end
 
 	local declares = {
 		{ "nx_clip_image_init", "int", { "string", "string", "string", "string", "string", "string", "string" } },
@@ -92,13 +117,13 @@ function Clip.加载(目录)
 		dir .. "/proj.ncnn.param", dir .. "/proj.ncnn.bin",
 		dir .. "/pos.bin")
 	if Clip.图像句柄 == nil or Clip.图像句柄 == 0 then
-		print("[Clip] 图像模型加载失败:", tostring(lib:call("nx_last_error")))
+		print("[Clip] 图像模型加载失败: " .. tostring(YoloNcnn.lastError()))
 		return false
 	end
 	Clip.文本句柄 = lib:call("nx_clip_text_init",
 		dir .. "/text.ncnn.param", dir .. "/text.ncnn.bin")
 	if Clip.文本句柄 == nil or Clip.文本句柄 == 0 then
-		print("[Clip] 文本模型加载失败:", tostring(lib:call("nx_last_error")))
+		print("[Clip] 文本模型加载失败: " .. tostring(YoloNcnn.lastError()))
 		return false
 	end
 	if Clip.词表 == nil then
@@ -205,7 +230,7 @@ function Clip.图片特征(路径)
 	if lib == nil or Clip.图像句柄 == nil then return nil end
 	local ok = lib:call("nx_clip_image_f", Clip.图像句柄, 路径)
 	if ok ~= 1 then
-		print("[Clip] 图片特征失败:", tostring(lib:call("nx_last_error")))
+		print("[Clip] 图片特征失败: " .. tostring(YoloNcnn.lastError()))
 		return nil
 	end
 	return _读结果()
@@ -228,7 +253,7 @@ function Clip.文本特征(文本或ids)
 	writeFile(path, table.concat(ids, " "))
 	local ok = lib:call("nx_clip_text_f", Clip.文本句柄, path)
 	if ok ~= 1 then
-		print("[Clip] 文本特征失败:", tostring(lib:call("nx_last_error")))
+		print("[Clip] 文本特征失败: " .. tostring(YoloNcnn.lastError()))
 		return nil
 	end
 	return _读结果()
