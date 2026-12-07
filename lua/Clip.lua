@@ -40,6 +40,12 @@ local function _读结果()
 	return nil
 end
 
+local function _范数(v)
+	local s = 0
+	for i = 1, #v do s = s + v[i] * v[i] end
+	return math.sqrt(s)
+end
+
 -- 词表
 function Clip.加载词表(路径)
 	local ok, txt = pcall(readFile, 路径)
@@ -49,15 +55,15 @@ function Clip.加载词表(路径)
 	end
 	local m = {}
 	local i = 0
-	for line in txt:gmatch("[^\r\n]*") do
+	for line in txt:gmatch("[^\r\n]+") do
 		m[line] = i
 		i = i + 1
 	end
 	Clip.词表 = m
 	Clip.词表路径 = 路径
-	Clip.CLS = m["[CLS]"]
-	Clip.SEP = m["[SEP]"]
-	Clip.UNK = m["[UNK]"]
+	Clip.CLS = m["[CLS]"] or 101
+	Clip.SEP = m["[SEP]"] or 102
+	Clip.UNK = m["[UNK]"] or 100
 	Clip.PAD = m["[PAD]"] or 0
 	print(string.format("[Clip] 词表 %d 行 CLS=%s SEP=%s UNK=%s",
 		i, tostring(Clip.CLS), tostring(Clip.SEP), tostring(Clip.UNK)))
@@ -141,7 +147,7 @@ end
 local function _词表id(tok)
 	if Clip.词表 == nil then return Clip.UNK end
 	local v = Clip.词表[tok]
-	if v ~= nil then return v end
+	if v ~= nil and v < 21128 then return v end
 	return nil
 end
 
@@ -233,7 +239,15 @@ function Clip.图片特征(路径)
 		print("[Clip] 图片特征失败: " .. tostring(YoloNcnn.lastError()))
 		return nil
 	end
-	return _读结果()
+	local feat = _读结果()
+	if feat == nil then return nil end
+	if _范数(feat) <= 0 then
+		local okd, dbg = pcall(readFile, Clip.结果文件 .. ".debug")
+		if okd and type(dbg) == "string" then
+			print("[Clip] 图像各阶段 norm: " .. dbg)
+		end
+	end
+	return feat
 end
 
 -- 文本特征：传文本，或传 ids 表
@@ -259,6 +273,12 @@ function Clip.文本特征(文本或ids)
 	return _读结果()
 end
 
+local function _范数(v)
+	local s = 0
+	for i = 1, #v do s = s + v[i] * v[i] end
+	return math.sqrt(s)
+end
+
 function Clip.相似度(a, b)
 	if a == nil or b == nil then return 0 end
 	local s, na, nb = 0, 0, 0
@@ -268,7 +288,10 @@ function Clip.相似度(a, b)
 		na = na + a[i] * a[i]
 		nb = nb + b[i] * b[i]
 	end
-	if na <= 0 or nb <= 0 then return 0 end
+	if na <= 0 or nb <= 0 then
+		print(string.format("[Clip] 相似度为0：norm(a)=%.4f norm(b)=%.4f", math.sqrt(na), math.sqrt(nb)))
+		return 0
+	end
 	return s / (math.sqrt(na) * math.sqrt(nb))
 end
 
@@ -279,6 +302,7 @@ function Clip.六宫格(zb, 描述, ROWS, COLS)
 	COLS = COLS or 3
 	local text = Clip.文本特征(描述)
 	if text == nil then return {} end
+	print(string.format("[Clip] 文本norm=%.4f 描述=%s", _范数(text), tostring(描述)))
 
 	local x1, y1, x2, y2 = zb[1], zb[2], zb[3], zb[4]
 	local cw, ch = (x2 - x1) / COLS, (y2 - y1) / ROWS
@@ -297,7 +321,10 @@ function Clip.六宫格(zb, 描述, ROWS, COLS)
 					if img:save(p) then
 						local feat = Clip.图片特征(p)
 						if feat ~= nil then
-							res[#res + 1] = { cell = r * COLS + c + 1, score = Clip.相似度(feat, text) }
+							local score = Clip.相似度(feat, text)
+							print(string.format("[Clip] 格%d norm=%.4f score=%.4f",
+								r * COLS + c + 1, _范数(feat), score))
+							res[#res + 1] = { cell = r * COLS + c + 1, score = score }
 						end
 					end
 				end

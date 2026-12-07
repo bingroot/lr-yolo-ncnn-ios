@@ -64,6 +64,28 @@ int write_result(const std::string& js) {
     return (n == js.size()) ? 1 : 0;
 }
 
+int write_result_to(const std::string& path, const std::string& js) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return 0;
+    size_t n = fwrite(js.data(), 1, js.size(), f);
+    fclose(f);
+    return (n == js.size()) ? 1 : 0;
+}
+
+float mat_norm(const float* p, size_t n) {
+    double s = 0.0;
+    for (size_t i = 0; i < n; ++i) s += (double)p[i] * p[i];
+    return (float)std::sqrt(s);
+}
+
+void clip_debug_norms(float a, float b, float c, float d, float e) {
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "{\"feat\":%.4f,\"seq\":%.4f,\"qkv\":%.4f,\"att\":%.4f,\"out\":%.4f}",
+             a, b, c, d, e);
+    write_result_to(g_result_path + ".debug", std::string(buf));
+}
+
 // ---------------------------------------------------------------- 工具
 void set_err(const char* msg) { g_err = msg ? msg : ""; }
 
@@ -716,7 +738,12 @@ int nx_clip_image_f(int handle, const char* png_path) {
     ex.input("in0", in);
     ncnn::Mat feat;
     if (ex.extract("out0", feat) != 0 || feat.empty()) { set_err("clip backbone extract failed"); return 0; }
-    if (feat.c != 2048 || feat.w * feat.h != 49) { set_err("clip backbone shape unexpected"); return 0; }
+    if (feat.c != 2048 || feat.w * feat.h != 49) {
+        set_err("clip backbone shape unexpected");
+        clip_debug_norms(mat_norm((const float*)feat.data, feat.c * feat.w * feat.h), -1, -1, -1, -1);
+        return 0;
+    }
+    float n_feat = mat_norm((const float*)feat.data, (size_t)feat.c * feat.w * feat.h);
 
     std::vector<float> seq((size_t)50 * 2048, 0.f);
     for (int ch = 0; ch < 2048; ++ch) {
@@ -729,6 +756,7 @@ int nx_clip_image_f(int handle, const char* png_path) {
         seq[ch] = sum / 49.f;
     }
     for (size_t i = 0; i < seq.size(); ++i) seq[i] += c->pos[i];
+    float n_seq = mat_norm(seq.data(), seq.size());
 
     ncnn::Mat seqmat(2048, 50);
     memcpy(seqmat.data, seq.data(), seq.size() * sizeof(float));
@@ -736,7 +764,12 @@ int nx_clip_image_f(int handle, const char* png_path) {
     ncnn::Extractor ex2 = c->qkv.create_extractor();
     ex2.input("in0", seqmat);
     ncnn::Mat qkv;
-    if (ex2.extract("out0", qkv) != 0 || qkv.empty()) { set_err("clip qkv extract failed"); return 0; }
+    if (ex2.extract("out0", qkv) != 0 || qkv.empty()) {
+        set_err("clip qkv extract failed");
+        clip_debug_norms(n_feat, n_seq, -1, -1, -1);
+        return 0;
+    }
+    float n_qkv = mat_norm((const float*)qkv.data, (size_t)qkv.w * qkv.h);
     if (qkv.w != 2048 || qkv.h < 150) { set_err("clip qkv shape unexpected"); return 0; }
 
     const float* qd = (const float*)qkv.data;
@@ -772,10 +805,17 @@ int nx_clip_image_f(int handle, const char* png_path) {
     ncnn::Extractor ex3 = c->proj.create_extractor();
     ex3.input("in0", fin);
     ncnn::Mat out;
-    if (ex3.extract("out0", out) != 0 || out.empty()) { set_err("clip proj extract failed"); return 0; }
+    if (ex3.extract("out0", out) != 0 || out.empty()) {
+        set_err("clip proj extract failed");
+        clip_debug_norms(n_feat, n_seq, n_qkv, mat_norm(att.data(), att.size()), -1);
+        return 0;
+    }
+    float n_att = mat_norm(att.data(), att.size());
 
     std::vector<float> res(1024);
     for (int i = 0; i < 1024; ++i) res[i] = ((const float*)out.data)[i];
+    float n_out = mat_norm(res.data(), res.size());
+    clip_debug_norms(n_feat, n_seq, n_qkv, n_att, n_out);
     g_err.clear();
     return write_floats_json(res);
 }
